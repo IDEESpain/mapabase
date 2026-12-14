@@ -207,10 +207,11 @@ def connect(db: str):
             keepalives_count=6,
         )
     except psycopg2.OperationalError as e:
-        if "password" in str(e).lower():
+        if "password" in str(e).lower() or "contraseña" in str(e).lower():
             raise SystemExit(
-                "Sin contraseña PostgreSQL. Exporta PGPASSWORD, usa ~/.pgpass "
-                "o añade PGPASSWORD en tilekiln/.env (no subir a git)."
+                f"Fallo de contraseña para el usuario {kw.get('user', '(PGUSER vacío)')} "
+                f"en {kw.get('host', '(socket local)')}:\n  {str(e).strip()}\n"
+                "Revisa PGPASSWORD en tilekiln/.env (o ~/.pgpass, que va por usuario)."
             ) from e
         raise
     conn.autocommit = True

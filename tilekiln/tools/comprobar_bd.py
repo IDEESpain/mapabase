@@ -42,15 +42,34 @@ def informe(db: str) -> None:
     print("\n== Conexión y versiones")
     usuario, ip, pg = q(cur, "SELECT current_user, inet_server_addr()::text, current_setting('server_version')")[0]
     linea(OK, f"usuario {usuario} @ {ip} · PostgreSQL {pg} · BD {db}")
-    try:
-        lib, geos, full = q(cur, "SELECT postgis_lib_version(), postgis_geos_version(), postgis_full_version()")[0]
+    # Cada función por separado: si una falla, se sabe cuál (y no tapa a las demás)
+    def probar(sql: str):
+        try:
+            return q(cur, sql)[0][0], None
+        except Exception as e:  # noqa: BLE001
+            return None, str(e).strip().splitlines()[0]
+
+    lib, err = probar("SELECT postgis_lib_version()")
+    if lib:
         mayor_menor = tuple(int(x) for x in lib.split(".")[:2])
+        geos, _ = probar("SELECT postgis_geos_version()")
         linea(OK if mayor_menor >= (3, 1) else MAL, f"PostGIS {lib} · GEOS {geos}")
-        if "need upgrade" in full.lower():
-            linea(AVISO, "postgis_full_version() pide actualizar: DBA → ALTER EXTENSION postgis UPDATE")
-    except Exception as e:  # noqa: BLE001
-        linea(MAL, f"PostGIS no accesible con este search_path: {str(e).splitlines()[0]}")
-        conn.rollback()
+    else:
+        linea(MAL, f"postgis_lib_version() falla: {err}")
+    full, err = probar("SELECT postgis_full_version()")
+    if err:
+        linea(AVISO, f"postgis_full_version() falla ({err}). Solo informativa; "
+              "lo que importa es la prueba de tesela de abajo")
+    elif "need upgrade" in full.lower():
+        linea(AVISO, "postgis_full_version() pide actualizar: DBA → ALTER EXTENSION postgis UPDATE")
+    # Lo que ejecuta Tilekiln en cada tesela
+    mvt, err = probar("""SELECT length(ST_AsMVT(t.*, 'prueba', 4096, 'way', NULL)) FROM (
+                           SELECT ST_AsMVTGeom(ST_Transform(ST_SetSRID(ST_MakePoint(-3.7, 40.4), 4326), 3857),
+                                               ST_TileEnvelope(10, 501, 386), 4096, 64, true) AS way) t""")
+    linea(OK if mvt else MAL, f"Tesela de prueba (ST_TileEnvelope + ST_AsMVT): "
+          + (f"{mvt} bytes" if mvt else f"falla: {err}"))
+    rec, err = probar("""SELECT ST_AsText(ST_Intersection(ST_MakeEnvelope(0,0,2,2,3857), ST_MakeEnvelope(1,1,3,3,3857)))""")
+    linea(OK if rec else MAL, "Recorte geométrico (pipeline): " + ("OK" if rec else f"falla: {err}"))
     for ext, ver, esq in q(cur, """SELECT e.extname, e.extversion, n.nspname FROM pg_extension e
                                    JOIN pg_namespace n ON n.oid = e.extnamespace
                                   WHERE e.extname LIKE 'postgis%' ORDER BY 1"""):
@@ -75,10 +94,15 @@ def informe(db: str) -> None:
                                  AND NOT pg_has_role(current_user, c.relowner, 'USAGE')
                                GROUP BY 1"""):
         linea(MAL, f"{n} tablas/vistas mc_* de {dueno}, sin acceso como propietario")
+    esq_postgis = {e for (e,) in q(cur, """SELECT n.nspname FROM pg_extension x JOIN pg_namespace n
+                                             ON n.oid = x.extnamespace WHERE x.extname = 'postgis'""")}
     for esq in ("public", "public_modelo_2025"):
         r = q(cur, "SELECT has_schema_privilege(%s, 'USAGE') FROM pg_namespace WHERE nspname = %s", (esq, esq))
         if r:
-            linea(OK if r[0][0] else MAL, f"USAGE en {esq}: {'sí' if r[0][0] else 'no'}")
+            critico = esq in esq_postgis
+            linea(OK if r[0][0] else (MAL if critico else AVISO),
+                  f"USAGE en {esq}: {'sí' if r[0][0] else 'no'}"
+                  + ("" if r[0][0] or critico else " (no importa: PostGIS no está en este esquema)"))
 
     print("\n== Estado del pipeline")
     viejas = q(cur, """SELECT count(*) FILTER (WHERE p.prosrc ~* '_st_(intersects|covers)'), count(*)
