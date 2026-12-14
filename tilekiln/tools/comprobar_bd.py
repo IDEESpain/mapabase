@@ -22,6 +22,8 @@ import run_pipeline_sql as rp  # carga tilekiln/.env
 
 OK, AVISO, MAL = "OK   ", "AVISO", "MAL  "
 problemas: list[str] = []
+PLPGSQL_MAL = "PL/pgSQL no funciona en el servidor"
+plpgsql_ok = True
 
 
 def linea(estado: str, texto: str) -> None:
@@ -70,6 +72,31 @@ def informe(db: str) -> None:
           + (f"{mvt} bytes" if mvt else f"falla: {err}"))
     rec, err = probar("""SELECT ST_AsText(ST_Intersection(ST_MakeEnvelope(0,0,2,2,3857), ST_MakeEnvelope(1,1,3,3,3857)))""")
     linea(OK if rec else MAL, "Recorte geométrico (pipeline): " + ("OK" if rec else f"falla: {err}"))
+    # Las funciones del pipeline (mc_meta.*) y los DO de los .sql son PL/pgSQL
+    global plpgsql_ok
+    try:
+        # DO (manejador inline) y función normal (validador + manejador de llamada): pueden fallar por separado
+        cur.execute("DO $$ BEGIN NULL; END $$")
+        cur.execute("CREATE OR REPLACE FUNCTION pg_temp.mc_prueba_plpgsql() RETURNS int "
+                    "LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$")
+        cur.execute("SELECT pg_temp.mc_prueba_plpgsql()")
+    except Exception as e:  # noqa: BLE001
+        plpgsql_ok = False
+        linea(MAL, f"{PLPGSQL_MAL}: {str(e).strip().splitlines()[0]}")
+        print("           → Las teselas se sirven igual, pero NO se pueden cargar capas (el pipeline usa PL/pgSQL).")
+        print("             Lo tiene que arreglar sistemas en el servidor de BD; datos para ellos:")
+        for etiqueta, sql in (
+            ("probin de plpgsql (handler, inline, validator)",
+             """SELECT string_agg(p.proname || '=' || coalesce(p.probin, '?'), ', ')
+                  FROM pg_language l JOIN pg_proc p ON p.oid IN (l.lanplcallfoid, l.laninline, l.lanvalidator)
+                 WHERE l.lanname = 'plpgsql'"""),
+            ("dynamic_library_path", "SELECT current_setting('dynamic_library_path')"),
+            ("extensión plpgsql", "SELECT extversion FROM pg_extension WHERE extname = 'plpgsql'"),
+        ):
+            val, err2 = probar(sql)
+            print(f"             {etiqueta:<46} {val if err2 is None else 'error: ' + err2}")
+    else:
+        linea(OK, "PL/pgSQL (funciones del pipeline): OK")
     for ext, ver, esq in q(cur, """SELECT e.extname, e.extversion, n.nspname FROM pg_extension e
                                    JOIN pg_namespace n ON n.oid = e.extnamespace
                                   WHERE e.extname LIKE 'postgis%' ORDER BY 1"""):
@@ -174,9 +201,12 @@ def probar_ogr(db: str) -> None:
 
 def arreglar(db: str) -> None:
     print("\n== Puesta a punto")
-    for f in (rp.SQL_DIR / "00_schemas.sql", rp.fichero_funciones(db)):
-        rp.psql_file(db, f)
-        print(f"  aplicado {f.relative_to(rp.SQL_DIR)}")
+    if plpgsql_ok:
+        for f in (rp.SQL_DIR / "00_schemas.sql", rp.fichero_funciones(db)):
+            rp.psql_file(db, f)
+            print(f"  aplicado {f.relative_to(rp.SQL_DIR)}")
+    else:
+        print("  OMITIDO 00_schemas + 01_funciones (necesitan PL/pgSQL); se hace el resto")
     conn = rp.connect(db)
     cur = conn.cursor()
     for (t,) in q(cur, "SELECT relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -219,7 +249,8 @@ def main() -> None:
     args = ap.parse_args()
     informe(args.db)
     if args.arreglar:
-        if problemas:
+        # Sin PL/pgSQL aún se puede limpiar, indexar y analizar; con otros [MAL], no
+        if [p for p in problemas if not p.startswith(PLPGSQL_MAL)]:
             print("\nNo se arregla nada: antes hay que resolver los [MAL] de arriba.")
             sys.exit(1)
         arreglar(args.db)
