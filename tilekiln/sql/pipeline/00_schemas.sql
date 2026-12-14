@@ -17,21 +17,30 @@
 -- solo se incluye en search_path para resolver el tipo geometry.
 SET search_path TO public, public_modelo_2025, pg_catalog;
 
-CREATE SCHEMA IF NOT EXISTS mc_meta;
-CREATE SCHEMA IF NOT EXISTS mc_productores;
-CREATE SCHEMA IF NOT EXISTS mc_mascaras;
-CREATE SCHEMA IF NOT EXISTS mc_staging;             -- tablas temporales de ogr2ogr
-CREATE SCHEMA IF NOT EXISTS mc_generados;           -- recortes por territorio (se puede vaciar)
-CREATE SCHEMA IF NOT EXISTS mc_servicio_nacional;   -- mosaico IGN        z0–13
-CREATE SCHEMA IF NOT EXISTS mc_servicio_regional;   -- mosaico CCAA       z14–16
-CREATE SCHEMA IF NOT EXISTS mc_servicio_local;      -- mosaico municipios z17+
-
-COMMENT ON SCHEMA mc_productores IS 'Productores crudos (FGB proceso 2). Tablas particionadas por ambito.';
-COMMENT ON SCHEMA mc_staging IS 'Carga intermedia de ogr2ogr. Se vacía tras cada fichero.';
-COMMENT ON SCHEMA mc_generados IS 'Recorte/mezcla por territorio con productor propio (UNLOGGED).';
-COMMENT ON SCHEMA mc_servicio_nacional IS 'Equiv. productores/nacional/00 — Tilekiln z0-13 (+ tablas _gN generalizadas)';
-COMMENT ON SCHEMA mc_servicio_regional IS 'Equiv. generados/nacional/comunidades/00 — Tilekiln z14-16';
-COMMENT ON SCHEMA mc_servicio_local IS 'Equiv. generados/nacional/municipios/00 — Tilekiln z17+';
+-- Solo se crea lo que falta: CREATE SCHEMA IF NOT EXISTS exige permiso CREATE sobre la
+-- base de datos aunque el esquema ya exista, y en la BD de CNIG puede no tenerse.
+DO $$
+DECLARE
+	esq record;
+BEGIN
+	FOR esq IN SELECT * FROM (VALUES
+		('mc_meta', 'Catálogo, registro de ejecución y funciones del pipeline'),
+		('mc_productores', 'Productores crudos (FGB proceso 2). Tablas particionadas por ambito.'),
+		('mc_mascaras', 'Máscaras Voronoi de CCAA y municipios'),
+		('mc_staging', 'Carga intermedia de ogr2ogr. Se vacía tras cada fichero.'),
+		('mc_generados', 'Recorte/mezcla por territorio con productor propio (UNLOGGED).'),
+		('mc_servicio_nacional', 'Equiv. productores/nacional/00 — Tilekiln z0-13 (+ tablas _gN generalizadas)'),
+		('mc_servicio_regional', 'Equiv. generados/nacional/comunidades/00 — Tilekiln z14-16'),
+		('mc_servicio_local', 'Equiv. generados/nacional/municipios/00 — Tilekiln z17+')
+	) AS t(nombre, comentario)
+	LOOP
+		IF to_regnamespace(esq.nombre) IS NULL THEN
+			EXECUTE format('CREATE SCHEMA %I', esq.nombre);
+			EXECUTE format('COMMENT ON SCHEMA %I IS %L', esq.nombre, esq.comentario);
+		END IF;
+	END LOOP;
+END;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- Catálogo

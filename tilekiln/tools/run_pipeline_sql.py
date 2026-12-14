@@ -104,17 +104,54 @@ def _ident(nombre: str) -> str:
 
 
 def psql_file(db: str, path: Path) -> None:
-    subprocess.run(
-        [
-            "psql", "-X", "-q", "-d", db,
-            "-v", "ON_ERROR_STOP=1",
-            "-c", f"SET search_path TO {MC_SEARCH_PATH};",
-            "-c", "SET client_min_messages = warning;",
-            "-f", str(path),
-        ],
-        check=True,
-        env=os.environ.copy(),
-    )
+    """Aplica un fichero SQL con psycopg2 (no usa el binario psql).
+
+    En la 105 el psql del sistema usa una libpq < 10 y no puede autenticarse (SCRAM)
+    contra PostgreSQL 18; psycopg2-binary trae su propia libpq moderna. Los ficheros
+    de sql/pipeline no usan metacomandos de psql, así que se envían enteros.
+    """
+    conn = connect(db)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(path.read_text(encoding="utf-8"))
+    except psycopg2.Error as e:
+        raise SystemExit(f"Error aplicando {path.name}: {(e.pgerror or str(e)).strip()}") from e
+    finally:
+        conn.close()
+
+
+def comprobar_permisos(db: str) -> None:
+    """Para antes de cargar nada si el usuario no puede modificar los esquemas mc_*."""
+    conn = connect(db)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT n.nspname, n.nspowner::regrole::text,
+                          pg_has_role(current_user, n.nspowner, 'USAGE')
+                     FROM pg_namespace n WHERE n.nspname LIKE 'mc\\_%' ORDER BY 1"""
+            )
+            esquemas = cur.fetchall()
+            cur.execute("SELECT current_user, has_database_privilege(current_database(), 'CREATE')")
+            usuario, crear_esquemas = cur.fetchone()
+            cur.execute(
+                """SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname LIKE 'mc\\_%' AND c.relkind IN ('r', 'p', 'v')
+                      AND NOT pg_has_role(current_user, c.relowner, 'USAGE')"""
+            )
+            ajenas = cur.fetchone()[0]
+    finally:
+        conn.close()
+    sin_permiso = [f"{esq} (propietario {dueno})" for esq, dueno, ok in esquemas if not ok]
+    if not esquemas and not crear_esquemas:
+        raise SystemExit(f"El usuario {usuario} no puede crear esquemas en la BD (falta GRANT CREATE ON DATABASE).")
+    if sin_permiso or ajenas:
+        raise SystemExit(
+            f"El usuario {usuario} no es propietario ni miembro del propietario de: "
+            + ", ".join(sin_permiso or ["(esquemas OK)"])
+            + (f"; y hay {ajenas} tablas/vistas mc_* de otro propietario" if ajenas else "")
+            + ".\nSolución (DBA): conectar como ese propietario, o "
+            "GRANT <propietario> TO " + usuario + ";  (ver tools/comprobar_bd.py)"
+        )
 
 
 def version_postgis(db: str) -> tuple[int, int, str]:
@@ -715,6 +752,7 @@ def main():
                      "añade --confirmar-reset.")
         log("RESET: borrando esquemas mc_*")
         psql_file(args.db, SQL_DIR / "00_reset.sql")
+    comprobar_permisos(args.db)
     funciones = fichero_funciones(args.db)
     log(f"aplicando 00_schemas.sql y {funciones.relative_to(SQL_DIR)}")
     psql_file(args.db, SQL_DIR / "00_schemas.sql")

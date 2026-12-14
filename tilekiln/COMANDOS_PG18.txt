@@ -18,7 +18,7 @@ psql -X -c "select inet_server_addr(), version()"   # comprueba que conecta a la
 #   PGOPTIONS="-c search_path=public,public_modelo_2025 -c jit=off"
 
 # -----------------------------------------------------------------------------
-# 1. Diagnóstico (solo lectura) → guardar la salida para la reunión
+# 1. Diagnóstico (solo lectura) → guardar la salida
 # -----------------------------------------------------------------------------
 psql -X -f sql/diagnostico_pg18.sql 2>&1 | tee diagnostico_$(date +%F).txt
 #  Mirar:  1) versiones   3) todo «t»   4) funciones_version_pg11 (>0 = viejas)
@@ -78,7 +78,7 @@ tools/tilekiln_servicio.sh cache-clear             # tras recargar capas (si no,
 tools/tilekiln_servicio.sh cache-reset             # tras regenerar config_rapido.yaml (cambia el rango de zooms)
 
 # -----------------------------------------------------------------------------
-# 5. Medir (números para la reunión)
+# 5. Medir rendimiento
 # -----------------------------------------------------------------------------
 cd tools
 # Coste por capa y por zoom ejecutando el SQL de Tilekiln (Madrid, Sevilla, Teruel rural):

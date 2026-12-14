@@ -103,9 +103,23 @@ status() {
 	done
 	"${CURL[@]}" -o /dev/null -w "   10/501/386.pbf  HTTP %{http_code}  %{size_download} B  %{content_type}\n" "$URL/tiles/10/501/386.pbf" || true
 	echo "== BD"
-	psql -X -qAt -c "SELECT 'PostgreSQL ' || current_setting('server_version') || ' · PostGIS ' || postgis_lib_version()" 2>&1 | sed 's/^/   /'
-	psql -X -qAt -c "SELECT '   conexiones tilekiln activas: ' || count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name NOT IN ('psql', 'mc_pipeline') AND state = 'active'" 2>/dev/null || true
-	psql -X -qAt -c "SELECT '   caché live: ' || count(*) || ' teselas, ' || pg_size_pretty(sum(length(tile))) FROM tilekiln.\"$(config_id)\"" 2>/dev/null || echo "   caché live: no inicializada"
+	# Sin psql (en la 105 no puede autenticarse contra PostgreSQL 18): Python del venv
+	TK_CACHE_ID="$(config_id)" "$TK_PY" - <<-'EOF' 2>&1 | sed 's/^/   /'
+		import os, psycopg
+		try:
+		    c = psycopg.connect(autocommit=True)
+		except Exception as e:
+		    raise SystemExit(f"sin conexión a la BD: {str(e).splitlines()[0]}")
+		v = c.execute("SELECT current_user, inet_server_addr()::text, current_setting('server_version'), postgis_lib_version()").fetchone()
+		print(f"{v[0]} @ {v[1]} · PostgreSQL {v[2]} · PostGIS {v[3]}")
+		n = c.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'active' AND pid <> pg_backend_pid()").fetchone()[0]
+		print(f"consultas activas en la BD: {n}")
+		try:
+		    t = c.execute(f'SELECT count(*), pg_size_pretty(coalesce(sum(length(tile)), 0)) FROM tilekiln."{os.environ["TK_CACHE_ID"]}"').fetchone()
+		    print(f"caché live: {t[0]} teselas, {t[1]}")
+		except Exception:
+		    print("caché live: no inicializada (solo hace falta en modo live)")
+		EOF
 	echo "== Últimas líneas del log ($TK_LOG)"
 	tail -5 "$TK_LOG" 2>/dev/null | sed 's/^/   /' || true
 }
