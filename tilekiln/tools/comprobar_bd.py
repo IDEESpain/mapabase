@@ -24,6 +24,7 @@ OK, AVISO, MAL = "OK   ", "AVISO", "MAL  "
 problemas: list[str] = []
 PLPGSQL_MAL = "PL/pgSQL no funciona en el servidor"
 plpgsql_ok = True
+paralelo_ok = True
 
 
 def linea(estado: str, texto: str) -> None:
@@ -97,6 +98,27 @@ def informe(db: str) -> None:
             print(f"             {etiqueta:<46} {val if err2 is None else 'error: ' + err2}")
     else:
         linea(OK, "PL/pgSQL (funciones del pipeline): OK")
+    # Fuerza un worker paralelo: si el servidor no puede arrancarlos, fallan consultas grandes y VACUUM
+    global paralelo_ok
+    try:
+        try:
+            cur.execute("SET debug_parallel_query = on")      # PostgreSQL 16+
+        except Exception:  # noqa: BLE001
+            cur.execute("SET force_parallel_mode = on")        # PostgreSQL <= 15
+        cur.execute("SELECT count(*) FROM pg_class")
+        cur.fetchall()
+        linea(OK, "Workers paralelos: OK")
+    except Exception as e:  # noqa: BLE001
+        paralelo_ok = False
+        linea(AVISO, f"Workers paralelos fallan: {str(e).strip().splitlines()[0]}")
+        print("           → Teselas: tilekiln_servicio.sh ya los desactiva (max_parallel_workers_per_gather=0).")
+        print("             --arreglar usa VACUUM sin paralelismo. Lo tiene que arreglar sistemas en el servidor.")
+    finally:
+        for g in ("debug_parallel_query", "force_parallel_mode"):
+            try:
+                cur.execute(f"RESET {g}")
+            except Exception:  # noqa: BLE001
+                pass
     for ext, ver, esq in q(cur, """SELECT e.extname, e.extversion, n.nspname FROM pg_extension e
                                    JOIN pg_namespace n ON n.oid = e.extnamespace
                                   WHERE e.extname LIKE 'postgis%' ORDER BY 1"""):
@@ -229,17 +251,17 @@ def arreglar(db: str) -> None:
     fallos = 0
     for i, (esq, tabla) in enumerate(tablas, 1):
         try:
-            cur.execute(f'VACUUM (ANALYZE) "{esq}"."{tabla}"')
+            cur.execute(f'VACUUM (ANALYZE{"" if paralelo_ok else ", PARALLEL 0"}) "{esq}"."{tabla}"')
         except Exception as e:  # noqa: BLE001
             fallos += 1
-            print(f"  sin permiso para VACUUM {esq}.{tabla}: {str(e).splitlines()[0]}")
+            print(f"  ERROR en VACUUM {esq}.{tabla}: {str(e).splitlines()[0]}")
         if i % 25 == 0 or i == len(tablas):
             print(f"  VACUUM ANALYZE {i}/{len(tablas)} ({time.monotonic() - t0:,.0f} s)")
     for (t,) in q(cur, "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                        "WHERE n.nspname = 'mc_productores' AND c.relkind = 'p'"):
         cur.execute(f'ANALYZE mc_productores."{t}"')
     conn.close()
-    print(f"  hecho ({fallos} tablas sin permiso)" if fallos else "  hecho")
+    print(f"  hecho ({fallos} tablas con error)" if fallos else "  hecho")
 
 
 def main() -> None:

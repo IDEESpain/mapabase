@@ -5,6 +5,7 @@
   python tandas.py --db mapabasexyz     # + estado de cada capa en la BD
   python tandas.py capas 1              # imprime "a,b,c" para --capas
   python tandas.py capas pendientes --db mapabasexyz   # todas las no procesadas aún
+  python tandas.py capas 2 --pendientes --db mapabasexyz   # solo las de la tanda 2 que faltan
 
 Uso típico (en tilekiln/tools, dentro de tmux o con nohup):
   ../.venv/bin/python run_pipeline_sql.py --db mapabasexyz \\
@@ -125,6 +126,8 @@ def main() -> None:
     ap.add_argument("accion", nargs="?", default="listar", choices=["listar", "capas"])
     ap.add_argument("tanda", nargs="?", help="1..6, resto, todas o pendientes")
     ap.add_argument("--db", default=None, help="consulta el estado en la BD (variables PG* / .env)")
+    ap.add_argument("--pendientes", action="store_true",
+                    help="con 'capas N': solo las de la tanda que aún no están procesadas (necesita --db)")
     args = ap.parse_args()
     tandas = todas_las_tandas()
 
@@ -142,6 +145,11 @@ def main() -> None:
             capas = next((cs for t, _, cs in tandas if t == args.tanda), None)
             if capas is None:
                 sys.exit(f"tanda desconocida: {args.tanda}")
+            if args.pendientes:
+                if not args.db:
+                    sys.exit("--pendientes necesita --db")
+                est = estado_bd(args.db)
+                capas = [c for c in capas if not est.get(c, "").startswith("OK")]
         print(",".join(capas))
         return
 

@@ -32,6 +32,11 @@ cd "$DIR"
 if [[ -f .env ]]; then set -a; source .env; set +a; fi
 # PostGIS en public o en public_modelo_2025; jit=off: las consultas de tesela son cortas
 export PGOPTIONS="${PGOPTIONS:--c search_path=public,public_modelo_2025 -c jit=off}"
+# Sin workers paralelos por tesela: son consultas cortas y con muchas peticiones a la vez
+# el paralelismo resta. TK_PARALELO=1 lo deja como diga el servidor.
+if [[ "${TK_PARALELO:-0}" != 1 && "$PGOPTIONS" != *max_parallel_workers_per_gather* ]]; then
+	PGOPTIONS="$PGOPTIONS -c max_parallel_workers_per_gather=0"
+fi
 
 if [[ -z "${TK_CONFIG:-}" ]]; then
 	if [[ -f config_rapido.yaml ]]; then TK_CONFIG=config_rapido.yaml; else TK_CONFIG=config.yaml; fi
