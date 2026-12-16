@@ -777,7 +777,7 @@ def main():
     ap = argparse.ArgumentParser(description="Pipeline SQL Mapa Ciudadano (equiv. Proceso 3)")
     ap.add_argument("--db", required=True, help="nombre PostgreSQL (p. ej. mapabasexyz)")
     ap.add_argument("--datos-base", type=Path, help="raíz con productores/ y lib/")
-    ap.add_argument("--capas", default="", help="lista separada por comas (por defecto, todas las del nacional)")
+    ap.add_argument("--capas", default=None, help="lista separada por comas (sin --capas: todas las del nacional)")
     ap.add_argument("--workers", type=int, default=int(os.environ.get("MC_WORKERS", "4")),
                     help="conexiones en paralelo (carga y territorios). Por defecto 4")
     ap.add_argument("--s-srs", default="EPSG:4258",
@@ -811,7 +811,10 @@ def main():
 
     pool = ConnPool(args.db, args.workers)
     modelo = cargar_modelo()
-    capas = [c.strip() for c in args.capas.split(",") if c.strip()]
+    capas = [c.strip() for c in (args.capas or "").split(",") if c.strip()]
+    if args.capas is not None and not capas:
+        # --capas "$(tandas.py ...)" vacío (tanda ya hecha o error) NO debe convertirse en «todas»
+        sys.exit("--capas vacío: no se carga nada (¿tanda ya completa o fallo de tandas.py?)")
     if not args.skip_load:
         if not args.datos_base:
             sys.exit("Indica --datos-base (ruta a DatosProcesados o equivalente CNIG)")
