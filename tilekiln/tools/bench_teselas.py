@@ -172,6 +172,26 @@ def resumen(filas: list[dict], top: int) -> None:
         print(f"{'capa':<40} {'total':>9} {'max':>9} {'consultas':>9}")
         for capa, v in orden:
             print(f"{capa:<40} {sum(v):>9.1f} {max(v):>9.1f} {len(v):>9}")
+
+    # Peso: qué capas llenan la tesela (una pasada; el peso no cambia entre pasadas)
+    peso: dict[int, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+    total_z: dict[int, list] = defaultdict(list)
+    primera = min((f["rep"] for f in filas), default=0)
+    for f in filas:
+        if f["rep"] == primera and f["capa"] != "(tesela)":
+            peso[f["z"]][f["capa"]].append(f["bytes"])
+    for (rep, _, _, z), (_, b) in por_tile.items():
+        if rep == primera:
+            total_z[z].append(b)
+    for z in sorted(peso):
+        tot = statistics.median(total_z[z]) or 1
+        orden = sorted(peso[z].items(), key=lambda kv: -statistics.median(kv[1]))
+        orden = [(c, statistics.median(v)) for c, v in orden if statistics.median(v) > 0][:top]
+        if not orden:
+            continue
+        print(f"\n== z{z}: capas que más pesan (KB mediana por tesela, % de la tesela) ==")
+        for capa, b in orden:
+            print(f"{capa:<40} {b / 1024:>9.1f} KB {100 * b / tot:>5.0f} %")
     if errores:
         print(f"\n!! {len(errores)} consultas con error. Primeras:")
         vistos = set()
