@@ -120,6 +120,54 @@ def psql_file(db: str, path: Path) -> None:
         conn.close()
 
 
+def funciones_ajenas(db: str) -> list[tuple[str, str]]:
+    """Funciones de mc_meta cuyo propietario no es el usuario ni un rol suyo: [(firma, propietario)]."""
+    conn = connect(db)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT p.oid::regprocedure::text, p.proowner::regrole::text
+                     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = 'mc_meta' AND NOT pg_has_role(current_user, p.proowner, 'USAGE')
+                    ORDER BY 1"""
+            )
+            return cur.fetchall()
+    finally:
+        conn.close()
+
+
+def aplicar_funciones(db: str, path: Path) -> list[str]:
+    """Aplica el fichero de funciones. Si alguna función de mc_meta que el fichero define es de otro
+    propietario (p.ej. tras cambiar solo el dueño de esquemas y tablas), CREATE OR REPLACE falla:
+    el dueño del esquema sí puede borrarla, así que se borra y se recrea en UNA transacción
+    (si algo falla, rollback y la BD queda como estaba). Devuelve las funciones recreadas."""
+    texto = path.read_text(encoding="utf-8")
+    definidas = set(re.findall(r"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+mc_meta\.(\w+)", texto, re.I))
+    conn = connect(db)
+    conn.autocommit = False
+    recreadas = []
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT p.oid::regprocedure::text, p.proname
+                     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = 'mc_meta' AND NOT pg_has_role(current_user, p.proowner, 'USAGE')"""
+            )
+            for firma, nombre in cur.fetchall():
+                if nombre in definidas:
+                    cur.execute(f"DROP FUNCTION {firma}")  # sin CASCADE: si algo depende, falla y rollback
+                    recreadas.append(firma)
+            cur.execute(texto)
+        conn.commit()
+    except psycopg2.Error as e:
+        conn.rollback()
+        raise SystemExit(f"Error aplicando {path.name} (no se ha cambiado nada): "
+                         f"{(e.pgerror or str(e)).strip()}") from e
+    finally:
+        conn.close()
+    return recreadas
+
+
 def comprobar_permisos(db: str) -> None:
     """Para antes de cargar nada si el usuario no puede modificar los esquemas mc_*."""
     conn = connect(db)
@@ -757,7 +805,9 @@ def main():
     funciones = fichero_funciones(args.db)
     log(f"aplicando 00_schemas.sql y {funciones.relative_to(SQL_DIR)}")
     psql_file(args.db, SQL_DIR / "00_schemas.sql")
-    psql_file(args.db, funciones)
+    recreadas = aplicar_funciones(args.db, funciones)
+    if recreadas:
+        log(f"Recreadas {len(recreadas)} funciones de mc_meta que eran de otro propietario")
 
     pool = ConnPool(args.db, args.workers)
     modelo = cargar_modelo()

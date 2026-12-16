@@ -163,6 +163,17 @@ def informe(db: str) -> None:
         linea(OK if viejas[0] == 0 else AVISO,
               f"Funciones mc_meta: {viejas[1]}" + (f", {viejas[0]} de la versión PostGIS 2.5 → --arreglar"
                                                     if viejas[0] else " (versión PostGIS 3)"))
+    ajenas = q(cur, """SELECT p.proowner::regrole::text, count(*),
+                              pg_has_role(current_user, n.nspowner, 'USAGE')
+                         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                        WHERE n.nspname = 'mc_meta' AND NOT pg_has_role(current_user, p.proowner, 'USAGE')
+                        GROUP BY 1, 3""")
+    for dueno, n, dueno_esquema in ajenas:
+        # El dueño del esquema puede borrarlas: --arreglar las borra y recrea en una transacción
+        linea(AVISO if dueno_esquema else MAL,
+              f"{n} funciones mc_meta son de {dueno} (no se pueden reemplazar con CREATE OR REPLACE)"
+              + (" → --arreglar las recrea" if dueno_esquema
+                 else f" → DBA: ALTER FUNCTION ... OWNER TO {usuario}"))
     staging = q(cur, """SELECT count(*), coalesce(sum(pg_total_relation_size(c.oid)), 0) FROM pg_class c
                           JOIN pg_namespace n ON n.oid = c.relnamespace
                          WHERE n.nspname = 'mc_staging' AND c.relkind = 'r'""")[0]
@@ -224,9 +235,12 @@ def probar_ogr(db: str) -> None:
 def arreglar(db: str) -> None:
     print("\n== Puesta a punto")
     if plpgsql_ok:
-        for f in (rp.SQL_DIR / "00_schemas.sql", rp.fichero_funciones(db)):
-            rp.psql_file(db, f)
-            print(f"  aplicado {f.relative_to(rp.SQL_DIR)}")
+        rp.psql_file(db, rp.SQL_DIR / "00_schemas.sql")
+        print("  aplicado 00_schemas.sql")
+        f = rp.fichero_funciones(db)
+        recreadas = rp.aplicar_funciones(db, f)
+        print(f"  aplicado {f.relative_to(rp.SQL_DIR)}"
+              + (f" (recreadas {len(recreadas)} funciones que eran de otro propietario)" if recreadas else ""))
     else:
         print("  OMITIDO 00_schemas + 01_funciones (necesitan PL/pgSQL); se hace el resto")
     conn = rp.connect(db)
